@@ -224,7 +224,7 @@ def test_monotonic_invariants_and_custom_spec():
 
 def test_a_layer_purity_frontmatter_and_app_helpers():
     """Verify zero /go/* affiliate links, valid HF Space YAML frontmatter, and app.py rendering helpers."""
-    for fname in ("app.py", "vram_engine.py", "hardware_catalog.py", "README.md", "DEPLOY.md", "requirements.txt"):
+    for fname in ("app.py", "vram_engine.py", "hardware_catalog.py", "README.md", "DEPLOY.md", "requirements.txt", "index.html"):
         text = (ROOT / fname).read_text(encoding="utf-8")
         assert "/go/" not in text, f"Affiliate path /go/ found in {fname}"
         assert 'rel="sponsored"' not in text, f"Sponsored rel found in {fname}"
@@ -234,7 +234,7 @@ def test_a_layer_purity_frontmatter_and_app_helpers():
     fm_match = re.match(r"^---\n(.*?)\n---\n", readme, re.DOTALL)
     assert fm_match, "README.md missing Hugging Face Space YAML frontmatter"
     fm = fm_match.group(1)
-    for required_key in ("title:", "emoji:", "sdk: gradio", "pinned: false", "tags:"):
+    for required_key in ("title:", "emoji:", "sdk: static", "app_file: index.html", "pinned: false", "tags:"):
         assert required_key in fm, f"Missing HF Space frontmatter key: {required_key}"
     assert "https://nodebudget.dev/tools/local-llm-vram-mini-pc-checker/" in readme
     assert "https://nodebudget.dev/tools/llm-api-vs-local-vs-gpu/" in readme

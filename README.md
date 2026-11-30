@@ -3,9 +3,8 @@ title: NodeBudget Live LLM VRAM & Hardware Fit Checker
 emoji: 🧮
 colorFrom: teal
 colorTo: blue
-sdk: gradio
-sdk_version: 5.29.0
-app_file: app.py
+sdk: static
+app_file: index.html
 pinned: false
 license: mit
 short_description: Live Hugging Face config.json GQA KV-cache & 7-node hardware VRAM checker.

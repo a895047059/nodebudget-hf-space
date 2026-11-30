@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NodeBudget Live LLM VRAM &amp; Hardware Fit Checker</title>
+  <meta name="description" content="Fetch real Hugging Face config.json architecture specs to compute exact GQA/MLA KV-cache VRAM and Pass/Tight/Swap/OOM verdicts across 7 developer hardware nodes.">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b111b;
+      --surface: #121a28;
+      --surface-2: #182334;
+      --border: #25344d;
+      --text: #e7eef8;
+      --muted: #93a4bc;
+      --accent: #2dd4bf;
+      --accent-2: #38bdf8;
+      --pass: #22c55e;
+      --tight: #f59e0b;
+      --swap: #f97316;
+      --oom: #ef4444;
+      --radius: 12px;
+      --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: clamp(14px, 2.5vw, 28px);
+      background: radial-gradient(circle at top right, #112236 0%, var(--bg) 52%);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; display: grid; gap: 18px; }
+    header {
+      background: linear-gradient(135deg, rgba(45, 212, 191, 0.12), rgba(56, 189, 248, 0.08));
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: clamp(16px, 2.4vw, 24px);
+    }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 0.78rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--accent); margin-bottom: 6px;
+    }
+    h1 { margin: 0 0 6px; font-size: clamp(1.35rem, 2.8vw, 1.85rem); line-height: 1.2; }
+    .subtitle { margin: 0; color: var(--muted); font-size: 0.95rem; max-width: 78ch; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: clamp(14px, 2vw, 20px);
+    }
+    .controls { display: grid; gap: 14px; }
+    .repo-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+    .field { display: grid; gap: 6px; flex: 1 1 220px; }
+    label { font-size: 0.82rem; font-weight: 600; color: var(--muted); }
+    input[type="text"], input[type="number"], select {
+      width: 100%; padding: 10px 12px; min-height: 42px;
+      background: var(--surface-2); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      font-size: 0.95rem; font-family: inherit;
+    }
+    input[type="range"] { width: 100%; accent-color: var(--accent); min-height: 28px; }
+    input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      min-height: 42px; padding: 0 16px; border-radius: 8px; border: 1px solid transparent;
+      font-weight: 700; font-size: 0.92rem; cursor: pointer; text-decoration: none;
+      transition: transform 0.12s ease, opacity 0.12s ease;
+    }
+    .btn:hover { opacity: 0.92; }
+    .btn-primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #061018; }
+    .btn-ghost { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+    .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 999px; padding: 5px 11px; font-size: 0.78rem; cursor: pointer;
+    }
+    .chip:hover, .chip[aria-pressed="true"] {
+      color: var(--text); border-color: var(--accent); background: rgba(45, 212, 191, 0.14);
+    }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; }
+    .kpi {
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px 14px;
+    }
+    .kpi-label { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .kpi-val { font-size: 1.38rem; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .kpi-sub { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    .verdict-bar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+      padding: 13px 16px; border-radius: 10px;
+      background: rgba(45, 212, 191, 0.09); border: 1px solid rgba(45, 212, 191, 0.35);
+    }
+    .verdict-title { font-weight: 700; font-size: 1rem; }
+    .status-note { font-size: 0.84rem; color: var(--muted); margin-top: 2px; }
+    .badge {
+      display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px;
+      font-size: 0.74rem; font-weight: 800; letter-spacing: 0.04em; white-space: nowrap;
+    }
+    .b-pass { background: rgba(34, 197, 94, 0.16); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.4); }
+    .b-tight { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
+    .b-swap { background: rgba(249, 115, 22, 0.16); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.4); }
+    .b-oom { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
+
+    /* Responsive table following modern-web-guidance (container query + sticky headers) */
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      container-type: inline-size;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.9rem; }
+    caption {
+      text-align: left; padding: 12px 14px 8px; font-weight: 700; color: var(--text);
+      font-size: 0.96rem; caption-side: top;
+    }
+    thead { position: sticky; inset-block-start: 0; z-index: 2; background: #162235; }
+    th, td {
+      padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border);
+      vertical-align: middle; font-variant-numeric: tabular-nums;
+    }
+    thead th { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); white-space: nowrap; }
+    tbody th { font-weight: 700; background: var(--surface); position: sticky; inset-inline-start: 0; z-index: 1; }
+    tbody tr:last-child th, tbody tr:last-child td { border-bottom: none; }
+    .mono { font-family: var(--font-mono); font-size: 0.84rem; }
+    @container (width < 640px) {
+      table, thead, tbody, tr, th, td { display: block; }
+      thead { display: none; }
+      tbody tr { border-bottom: 1px solid var(--border); padding: 10px 12px; background: var(--surface); }
+      tbody th { position: static; padding: 4px 0 8px; border: none; font-size: 0.96rem; }
+      tbody td {
+        display: flex; justify-content: space-between; align-items: center; gap: 12px;
+        padding: 4px 0; border: none; text-align: right;
+      }
+      tbody td::before {
+        content: attr(data-label);
+        font-size: 0.76rem; font-weight: 600; color: var(--muted); text-align: left;
+      }
+    }
+
+    details {
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 14px;
+    }
+    summary { cursor: pointer; font-weight: 600; font-size: 0.9rem; color: var(--text); }
+    .custom-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
+    pre {
+      margin: 0; padding: 14px; background: #0a1019; border: 1px solid var(--border);
+      border-radius: 8px; overflow-x: auto; font-family: var(--font-mono); font-size: 0.84rem; color: #c7f9ee;
+    }
+    .code-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    footer {
+      font-size: 0.82rem; color: var(--muted); display: flex; flex-wrap: wrap;
+      justify-content: space-between; gap: 10px; padding: 4px 2px 12px;
+    }
+    footer a { color: var(--accent-2); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <div class="eyebrow">NodeBudget Open Engineering Tool · Exact GQA / MLA KV-Cache Math</div>
+      <h1>Live Hugging Face LLM VRAM &amp; Hardware Fit Checker</h1>
+      <p class="subtitle">
+        Paste any Hugging Face model ID to fetch its public <code>config.json</code>, compute exact Grouped-Query Attention (GQA) or DeepSeek MLA KV-cache footprints, and check Pass / Tight Fit / Swap / OOM verdicts across 7 developer mini-PCs, workstations, and cloud GPUs.
+      </p>
+    </header>
+
+    <section class="card controls" aria-label="Model and quantization settings">
+      <div class="repo-row">
+        <div class="field" style="flex: 2 1 320px;">
+          <label for="repo-id">Hugging Face Model ID or URL</label>
+          <input id="repo-id" type="text" value="Qwen/Qwen2.5-Coder-32B-Instruct" placeholder="org/model-name (e.g. Qwen/Qwen3-30B-A3B)" autocomplete="off" spellcheck="false">
+        </div>
+        <button id="btn-fetch" class="btn btn-primary" type="button">Fetch config.json &amp; Calculate</button>
+      </div>
+
+      <div class="presets" id="preset-chips" role="group" aria-label="Quick model presets"></div>
+
+      <div class="grid-3">
+        <div class="field">
+          <label for="weight-quant">Weight Quantization</label>
+          <select id="weight-quant">
+            <option value="Q4_K_M" selected>Q4_K_M (~4.85 bpw · Best Balance)</option>
+            <option value="Q5_K_M">Q5_K_M (~5.68 bpw · Balanced+)</option>
+            <option value="Q6_K">Q6_K (~6.56 bpw · Near-Lossless)</option>
+            <option value="Q8_0">Q8_0 (~8.50 bpw · High Precision)</option>
+            <option value="FP16">FP16 / BF16 (16.0 bpw · Reference)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="kv-quant">KV-Cache Quantization</label>
+          <select id="kv-quant">
+            <option value="FP16">FP16 (2.00 B/elem · Default)</option>
+            <option value="Q8_0" selected>Q8_0 (1.06 B/elem · FlashAttn)</option>
+            <option value="Q4_0">Q4_0 (0.56 B/elem · Max Context)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="context-k">Context Window: <strong id="ctx-label">32k tokens</strong></label>
+          <input id="context-k" type="range" min="4" max="256" step="4" value="32">
+        </div>
+      </div>
+
+      <details id="custom-details">
+        <summary>Custom / Unreleased Checkpoint Override (Optional)</summary>
+        <div class="custom-grid">
+          <div class="field"><label for="c-params">Total Params (B)</label><input id="c-params" type="number" min="0.5" max="1000" step="0.5" value="32"></div>
+          <div class="field"><label for="c-active">Active Params (B)</label><input id="c-active" type="number" min="0.5" max="1000" step="0.5" value="32"></div>
+          <div class="field"><label for="c-layers">Layers</label><input id="c-layers" type="number" min="1" max="256" value="64"></div>
+          <div class="field"><label for="c-kv">KV Heads</label><input id="c-kv" type="number" min="1" max="128" value="8"></div>
+          <div class="field"><label for="c-q">Query Heads</label><input id="c-q" type="number" min="1" max="128" value="40"></div>
+          <div class="field"><label for="c-hidden">Hidden Size</label><input id="c-hidden" type="number" min="256" max="32768" step="64" value="5120"></div>
+        </div>
+        <div style="margin-top: 10px;">
+          <button id="btn-custom" class="btn btn-ghost" type="button">Apply Custom Architecture</button>
+        </div>
+      </details>
+    </section>
+
+    <section class="verdict-bar" aria-live="polite">
+      <div>
+        <div class="verdict-title" id="verdict-title">Calculating...</div>
+        <div class="status-note" id="source-note">Loading architecture metadata...</div>
+      </div>
+      <div class="cta-row">
+        <a id="link-vram" class="btn btn-primary" href="https://nodebudget.dev/tools/local-llm-vram-mini-pc-checker/" target="_blank" rel="noopener">Open Full VRAM Matrix →</a>
+        <a id="link-tco" class="btn btn-ghost" href="https://nodebudget.dev/tools/llm-api-vs-local-vs-gpu/" target="_blank" rel="noopener">24-Mo Break-Even TCO →</a>
+      </div>
+    </section>
+
+    <section class="kpis" aria-label="VRAM breakdown summary">
+      <div class="kpi"><div class="kpi-label">Total VRAM Required</div><div class="kpi-val" id="k-total">—</div><div class="kpi-sub" id="k-breakdown">—</div></div>
+      <div class="kpi"><div class="kpi-label">Model Weights</div><div class="kpi-val" id="k-weights">—</div><div class="kpi-sub" id="k-params">—</div></div>
+      <div class="kpi"><div class="kpi-label">Exact KV Cache</div><div class="kpi-val" id="k-kv">—</div><div class="kpi-sub" id="k-kv-rate">—</div></div>
+      <div class="kpi"><div class="kpi-label">Architecture (Q:KV)</div><div class="kpi-val" id="k-arch">—</div><div class="kpi-sub" id="k-layers">—</div></div>
+    </section>
+
+    <section class="card">
+      <div tabindex="0" role="region" aria-labelledby="hw-table-caption" class="table-wrapper">
+        <table>
+          <caption id="hw-table-caption">7-Node Developer Hardware &amp; Cloud GPU Fit Matrix</caption>
+          <thead>
+            <tr>
+              <th scope="col">Hardware / GPU Node</th>
+              <th scope="col">Price</th>
+              <th scope="col">Usable Pool</th>
+              <th scope="col">Verdict</th>
+              <th scope="col">Est. Decode</th>
+              <th scope="col">Headroom / Notes</th>
+            </tr>
+          </thead>
+          <tbody id="hw-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="code-head">
+        <strong>Copyable Ollama Launch Flags</strong>
+        <button id="btn-copy" class="btn btn-ghost" type="button" style="min-height: 34px; padding: 0 12px; font-size: 0.82rem;">Copy Flags</button>
+      </div>
+      <pre id="ollama-code"></pre>
+    </section>
+
+    <footer>
+      <span>Strictly zero-ad, zero-affiliate open engineering utility · MIT License</span>
+      <span>
+        <a href="https://nodebudget.dev/tools/local-llm-vram-mini-pc-checker/" target="_blank" rel="noopener">NodeBudget.dev Tools</a> ·
+        <a href="https://github.com/a895047059/nodebudget-hf-space" target="_blank" rel="noopener">GitHub Source (incl. Local Gradio + MCP Server)</a>
+      </span>
+    </footer>
+  </main>
+
+  <script>
+    const GIB = 1024 ** 3;
+    const WEIGHT_QUANTS = {
+      Q4_K_M: { id: "q4_k_m", bpp: 0.61 },
+      Q5_K_M: { id: "q6_k", bpp: 0.71 },
+      Q6_K: { id: "q6_k", bpp: 0.82 },
+      Q8_0: { id: "q8_0", bpp: 1.0625 },
+      FP16: { id: "fp16", bpp: 2.0 },
+    };
+    const KV_QUANTS = {
+      FP16: { id: "f16", bpe: 2.0 },
+      Q8_0: { id: "q8_0", bpe: 1.0625 },
+      Q4_0: { id: "q4_0", bpe: 0.5625 },
+    };
+    const HARDWARE_NODES = [
+      { id: "beelink_eq14", name: "Beelink EQ14 (Intel N150 · 16 GB)", price: "~$199 once", total: 16, usable: 12, bw: 38, eff: 0.42, runtime: "CPU llama.cpp (DDR4)", cloud: false },
+      { id: "mac_mini_m4_pro", name: "Mac mini M4 Pro (48 GB)", price: "~$1,999 once", total: 48, usable: 37, bw: 273, eff: 0.72, runtime: "macOS MLX (14W idle)", cloud: false },
+      { id: "strix_halo_128", name: "Strix Halo 128GB (GMKtec EVO-X2)", price: "~$2,199 once", total: 128, usable: 96, bw: 256, eff: 0.68, runtime: "Linux ROCm / Vulkan", cloud: false },
+      { id: "mac_studio_m4_max", name: "Mac Studio M4 Max (128 GB)", price: "~$3,499 once", total: 128, usable: 96, bw: 546, eff: 0.74, runtime: "macOS MLX (546 GB/s)", cloud: false },
+      { id: "dgx_spark_128", name: "DGX Spark (128 GB GB10)", price: "~$6,950 once", total: 128, usable: 118, bw: 273, eff: 0.76, runtime: "DGX OS CUDA / TRT-LLM", cloud: false },
+      { id: "cloud_rtx5090", name: "Cloud RTX 5090 (32 GB)", price: "~$0.55/hr", total: 32, usable: 31, bw: 1792, eff: 0.65, runtime: "vLLM / SGLang (GDDR7)", cloud: true },
+      { id: "cloud_l40s", name: "Cloud L40S (48 GB)", price: "~$0.85/hr", total: 48, usable: 46, bw: 864, eff: 0.68, runtime: "vLLM / SGLang (GDDR6)", cloud: true },
+    ];
+    const PRESETS = {
+      "Qwen/Qwen2.5-Coder-7B-Instruct": { model_type: "qwen2", num_hidden_layers: 28, num_key_value_heads: 4, num_attention_heads: 28, hidden_size: 3584, intermediate_size: 18944, vocab_size: 152064, max_position_embeddings: 32768, tie_word_embeddings: false },
+      "Qwen/Qwen2.5-14B-Instruct": { model_type: "qwen2", num_hidden_layers: 48, num_key_value_heads: 8, num_attention_heads: 40, hidden_size: 5120, intermediate_size: 13824, vocab_size: 152064, max_position_embeddings: 32768, tie_word_embeddings: false },
+      "Qwen/Qwen2.5-Coder-32B-Instruct": { model_type: "qwen2", num_hidden_layers: 64, num_key_value_heads: 8, num_attention_heads: 40, hidden_size: 5120, intermediate_size: 27648, vocab_size: 152064, max_position_embeddings: 32768, tie_word_embeddings: false },
+      "Qwen/Qwen3-30B-A3B": { model_type: "qwen3_moe", num_hidden_layers: 48, num_key_value_heads: 4, num_attention_heads: 32, hidden_size: 2048, head_dim: 128, intermediate_size: 6144, moe_intermediate_size: 768, num_experts: 128, num_experts_per_tok: 8, vocab_size: 151936, max_position_embeddings: 40960, tie_word_embeddings: false },
+      "meta-llama/Llama-3.3-70B-Instruct": { model_type: "llama", num_hidden_layers: 80, num_key_value_heads: 8, num_attention_heads: 64, hidden_size: 8192, intermediate_size: 28672, vocab_size: 128256, max_position_embeddings: 131072, tie_word_embeddings: false },
+      "Qwen/Qwen2.5-72B-Instruct": { model_type: "qwen2", num_hidden_layers: 80, num_key_value_heads: 8, num_attention_heads: 64, hidden_size: 8192, intermediate_size: 29568, vocab_size: 152064, max_position_embeddings: 32768, tie_word_embeddings: false },
+      "mistralai/Mixtral-8x7B-Instruct-v0.1": { model_type: "mixtral", num_hidden_layers: 32, num_key_value_heads: 8, num_attention_heads: 32, hidden_size: 4096, intermediate_size: 14336, num_local_experts: 8, num_experts_per_tok: 2, vocab_size: 32000, max_position_embeddings: 32768, tie_word_embeddings: false },
+      "Qwen/Qwen3-235B-A22B": { model_type: "qwen3_moe", num_hidden_layers: 94, num_key_value_heads: 4, num_attention_heads: 64, hidden_size: 4096, head_dim: 128, intermediate_size: 12288, moe_intermediate_size: 1536, num_experts: 128, num_experts_per_tok: 8, vocab_size: 151936, max_position_embeddings: 40960, tie_word_embeddings: false },
+    };
+    const PRESET_LOWER = Object.fromEntries(Object.entries(PRESETS).map(([k, v]) => [k.toLowerCase(), [k, v]]));
+
+    let currentSpec = null;
+
+    function normalizeRepoId(raw) {
+      let s = (raw || "").trim();
+      if (/^https?:\/\/huggingface\.co\//i.test(s)) {
+        const parts = s.replace(/^https?:\/\/huggingface\.co\//i, "").split("/").filter(Boolean);
+        if (parts.length >= 2) s = `${parts[0]}/${parts[1]}`;
+      }
+      return s.replace(/^\/+|\/+$/g, "");
+    }
+
+    function inferParams(repoId) {
+      const moe = repoId.match(/(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)b/i);
+      if (moe) {
+        const total = Math.max(1, +(moe[1] * moe[2] * 0.83).toFixed(1));
+        return [total, Math.max(1, Math.min(total, +(moe[2] * 1.85).toFixed(1))), true];
+      }
+      const act = repoId.match(/(\d+(?:\.\d+)?)b[-_ ]a(\d+(?:\.\d+)?)b/i);
+      if (act) {
+        const total = Math.max(1, parseFloat(act[1]));
+        return [total, Math.max(0.5, Math.min(total, parseFloat(act[2]))), true];
+      }
+      const sz = repoId.match(/(\d+(?:\.\d+)?)b\b/i);
+      if (sz) {
+        const total = Math.max(0.5, parseFloat(sz[1]));
+        return [total, total, false];
+      }
+      return [32, 32, false];
+    }
+
+    function parseSpec(rawCfg, repoId, source, fallbackReason) {
+      const cfg = (rawCfg && typeof rawCfg.text_config === "object" && rawCfg.text_config) ? rawCfg.text_config : (rawCfg || {});
+      const layers = Number(cfg.num_hidden_layers || cfg.n_layer || 32);
+      const hidden = Number(cfg.hidden_size || cfg.n_embd || 4096);
+      const qHeads = Number(cfg.num_attention_heads || cfg.n_head || 32);
+      const kvHeads = Number(cfg.num_key_value_heads || cfg.num_kv_heads || qHeads);
+      const headDim = Number(cfg.head_dim || Math.max(1, Math.floor(hidden / Math.max(1, qHeads))));
+      const numExperts = Number(cfg.num_experts || cfg.num_local_experts || cfg.n_routed_experts || 1);
+      const activeExperts = Math.max(1, Math.min(numExperts, Number(cfg.num_experts_per_tok || (numExperts > 1 ? 2 : 1))));
+      const vocab = Number(cfg.vocab_size || 128000);
+      const tieEmb = Boolean(cfg.tie_word_embeddings);
+      const embedParams = vocab * hidden * (tieEmb ? 1 : 2);
+      const qDim = qHeads * headDim, kvDim = kvHeads * headDim;
+      const attnLayer = hidden * qDim + 2 * hidden * kvDim + qDim * hidden + 2 * hidden;
+      const inter = Number(cfg.intermediate_size || 0);
+      const moeInter = Number(cfg.moe_intermediate_size || 0);
+      const sharedExp = Number(cfg.n_shared_experts || 0);
+      const firstDense = Number(cfg.first_k_dense_replace || 0);
+
+      let paramsB, activeB;
+      if (numExperts > 1) {
+        const expInter = moeInter > 0 ? moeInter : (inter > 0 ? inter : hidden * 4);
+        const denseInter = inter > 0 ? inter : hidden * 4;
+        const moeLayers = Math.max(1, layers - firstDense);
+        const denseLayers = Math.max(0, layers - moeLayers);
+        const router = hidden * numExperts;
+        const sharedFfn = sharedExp * 3 * hidden * expInter;
+        const moeTotal = numExperts * 3 * hidden * expInter + sharedFfn + router;
+        const moeActive = activeExperts * 3 * hidden * expInter + sharedFfn + router;
+        const denseFfn = 3 * hidden * denseInter;
+        const total = embedParams + layers * attnLayer + denseLayers * denseFfn + moeLayers * moeTotal;
+        const active = vocab * hidden + layers * attnLayer + denseLayers * denseFfn + moeLayers * moeActive;
+        paramsB = +(total / 1e9).toFixed(2);
+        activeB = +(Math.min(total, active) / 1e9).toFixed(2);
+      } else if (inter > 0) {
+        const mType = String(cfg.model_type || "").toLowerCase();
+        const mult = ["gpt2", "gpt_neox", "falcon", "bloom", "opt"].includes(mType) ? 2 : 3;
+        paramsB = +((embedParams + layers * (attnLayer + mult * hidden * inter)) / 1e9).toFixed(2);
+        activeB = paramsB;
+      } else {
+        [paramsB, activeB] = inferParams(repoId);
+      }
+      const kvLora = cfg.kv_lora_rank ? Number(cfg.kv_lora_rank) : null;
+      return {
+        repoId: normalizeRepoId(repoId) || "custom/model",
+        modelType: String(cfg.model_type || "transformer"),
+        layers, kvHeads, qHeads, hidden, headDim,
+        paramsB, activeB, isMoE: numExperts > 1, numExperts, activeExperts,
+        maxCtx: Number(cfg.max_position_embeddings || cfg.n_positions || 32768),
+        kvLora, qkRope: kvLora ? Number(cfg.qk_rope_head_dim || 0) : 0,
+        source, fallbackReason,
+      };
+    }
+
+    function computeKvGb(spec, ctxK, kvKey) {
+      const bpe = (KV_QUANTS[kvKey] || KV_QUANTS.Q8_0).bpe;
+      const elems = spec.kvLora ? (spec.kvLora + spec.qkRope) : (2 * spec.kvHeads * spec.headDim);
+      return +((spec.layers * elems * ctxK * 1024 * bpe) / GIB).toFixed(2);
+    }
+
+    async function loadRepo(rawId) {
+      const cleanId = normalizeRepoId(rawId);
+      const valid = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(cleanId);
+      document.getElementById("source-note").textContent = valid ? `Fetching https://huggingface.co/${cleanId}/raw/main/config.json ...` : "Evaluating heuristic...";
+      let errReason = null;
+
+      if (valid) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
+        try {
+          const res = await fetch(`https://huggingface.co/${cleanId}/raw/main/config.json`, {
+            credentials: "omit", signal: ctrl.signal, headers: { Accept: "application/json" }
+          });
+          clearTimeout(timer);
+          if (res.ok) {
+            const cfg = await res.json();
+            if (cfg && typeof cfg === "object") {
+              currentSpec = parseSpec(cfg, cleanId, "hf_live_config", null);
+              render();
+              return;
+            }
+          } else {
+            errReason = res.status === 401 || res.status === 403
+              ? `Gated repo (HTTP ${res.status}) — using published architecture specs.`
+              : `HTTP ${res.status} on config.json — using fallback specs.`;
+          }
+        } catch {
+          clearTimeout(timer);
+          errReason = "Live fetch unavailable — using verified preset/heuristic architecture.";
+        }
+      } else {
+        errReason = "Enter 'org/model-name' for live config.json fetch; using heuristic.";
+      }
+
+      const preset = PRESET_LOWER[cleanId.toLowerCase()];
+      if (preset) {
+        currentSpec = parseSpec(preset[1], preset[0], "preset_fallback", errReason);
+      } else {
+        const [totalB, activeB, isMoE] = inferParams(cleanId);
+        const [layers, hidden, qHeads, kvHeads] = totalB <= 10 ? [32, 4096, 32, 8] : totalB <= 20 ? [48, 5120, 40, 8] : totalB <= 45 ? [64, 5120, 40, 8] : [80, 8192, 64, 8];
+        currentSpec = {
+          repoId: cleanId || "custom/model", modelType: "heuristic_gqa",
+          layers, kvHeads, qHeads, hidden, headDim: Math.floor(hidden / qHeads),
+          paramsB: totalB, activeB, isMoE, numExperts: isMoE ? 8 : 1, activeExperts: isMoE ? 2 : 1,
+          maxCtx: 32768, kvLora: null, qkRope: 0, source: "heuristic_fallback", fallbackReason: errReason,
+        };
+      }
+      render();
+    }
+
+    function render() {
+      if (!currentSpec) return;
+      const spec = currentSpec;
+      const wKey = document.getElementById("weight-quant").value;
+      const kvKey = document.getElementById("kv-quant").value;
+      const ctxK = Number(document.getElementById("context-k").value);
+      document.getElementById("ctx-label").textContent = `${ctxK}k tokens (${(ctxK * 1024).toLocaleString()})`;
+
+      const wMeta = WEIGHT_QUANTS[wKey] || WEIGHT_QUANTS.Q4_K_M;
+      const kvMeta = KV_QUANTS[kvKey] || KV_QUANTS.Q8_0;
+      const weightsGb = +(spec.paramsB * wMeta.bpp).toFixed(2);
+      const kvGb = computeKvGb(spec, ctxK, kvKey);
+      const kvMb1kFp16 = +(computeKvGb(spec, 1, "FP16") * 1024).toFixed(1);
+      const overheadGb = +(1.2 + Math.min(2.8, spec.paramsB * 0.015)).toFixed(2);
+      const totalGb = +(weightsGb + kvGb + overheadGb).toFixed(2);
+      const activeWeightGb = Math.max(1.5, spec.activeB * wMeta.bpp);
+
+      document.getElementById("k-total").textContent = `${totalGb.toFixed(1)} GB`;
+      document.getElementById("k-breakdown").textContent = `${weightsGb.toFixed(1)}G wt + ${kvGb.toFixed(1)}G KV + ${overheadGb.toFixed(1)}G rt`;
+      document.getElementById("k-weights").textContent = `${weightsGb.toFixed(1)} GB`;
+      document.getElementById("k-params").textContent = spec.isMoE ? `${spec.paramsB}B total / ${spec.activeB}B active (MoE)` : `${spec.paramsB}B dense · ${wKey}`;
+      document.getElementById("k-kv").textContent = `${kvGb.toFixed(2)} GB`;
+      document.getElementById("k-kv-rate").textContent = `${kvMb1kFp16} MB/1k @FP16 · ${spec.kvLora ? "DeepSeek MLA" : "GQA"}`;
+      document.getElementById("k-arch").textContent = `${spec.qHeads}:${spec.kvHeads}`;
+      document.getElementById("k-layers").textContent = `${spec.layers}L · head_dim ${spec.headDim} · ${spec.modelType}`;
+
+      const rows = HARDWARE_NODES.map((n) => {
+        const headroom = +(n.usable - totalGb).toFixed(1);
+        const rawTok = (n.bw * n.eff) / (activeWeightGb + kvGb * 0.12);
+        let status, cls, tok, note;
+        if (headroom >= 4) { status = "PASS"; cls = "b-pass"; tok = `~${Math.max(1.5, rawTok).toFixed(1)} tok/s`; note = `${headroom.toFixed(1)} GB spare VRAM headroom`; }
+        else if (headroom >= 0) { status = "TIGHT FIT"; cls = "b-tight"; tok = `~${Math.max(1.5, rawTok).toFixed(1)} tok/s`; note = `Only ${headroom.toFixed(1)} GB free — close heavy apps`; }
+        else if (headroom >= -6 && !n.cloud) { status = "SWAP"; cls = "b-swap"; tok = `~${Math.max(0.8, rawTok * 0.16).toFixed(1)} tok/s`; note = `Short by ${Math.abs(headroom).toFixed(1)} GB — SSD/CPU swap`; }
+        else { status = "OOM"; cls = "b-oom"; tok = "Won't Load"; note = `Exceeds ${n.usable} GB usable pool by ${Math.abs(headroom).toFixed(1)} GB`; }
+        return { n, status, cls, tok, note };
+      });
+
+      const firstPass = rows.find((r) => r.status === "PASS" || r.status === "TIGHT FIT");
+      document.getElementById("verdict-title").textContent = firstPass
+        ? `Minimum Clean Fit: ${firstPass.n.name} (${totalGb.toFixed(1)} GB needed)`
+        : `Multi-GPU Cluster Required (${totalGb.toFixed(1)} GB exceeds single 128 GB node)`;
+
+      const srcLabel = spec.source === "hf_live_config"
+        ? `Live config.json parsed from huggingface.co/${spec.repoId}`
+        : spec.source === "custom_manual"
+          ? `Custom architecture override (${spec.repoId})`
+          : `${spec.repoId} · ${spec.fallbackReason || "Verified preset architecture"}`;
+      document.getElementById("source-note").textContent = srcLabel;
+
+      const tbody = document.getElementById("hw-tbody");
+      tbody.innerHTML = rows.map((r) => `
+        <tr>
+          <th scope="row">${r.n.name}<div style="font-size:0.76rem;font-weight:400;color:var(--muted)">${r.n.runtime} · ${r.n.bw} GB/s</div></th>
+          <td data-label="Price">${r.n.price}</td>
+          <td data-label="Usable Pool">${r.n.usable} GB / ${r.n.total} GB</td>
+          <td data-label="Verdict"><span class="badge ${r.cls}">${r.status}</span></td>
+          <td data-label="Est. Decode" class="mono">${r.tok}</td>
+          <td data-label="Notes">${r.note}</td>
+        </tr>`).join("");
+
+      const snippet = [
+        "export OLLAMA_FLASH_ATTENTION=1",
+        `export OLLAMA_KV_CACHE_TYPE=${kvMeta.id}`,
+        `export OLLAMA_CONTEXT_LENGTH=${ctxK * 1024}`,
+        `# ${spec.repoId} (${wKey}) -> ${totalGb.toFixed(1)} GB total (${weightsGb.toFixed(1)} GB weights + ${kvGb.toFixed(1)} GB KV + ${overheadGb.toFixed(1)} GB runtime)`,
+      ].join("\n");
+      document.getElementById("ollama-code").textContent = snippet;
+
+      const mc = (spec.isMoE && spec.paramsB >= 60) ? "120b_moe" : (spec.paramsB >= 55 ? "70b_dense" : "32b_dense");
+      const presetModel = spec.isMoE ? (spec.paramsB >= 180 ? "moe_235b" : spec.paramsB >= 60 ? "moe_122b" : "qwen_30b_moe")
+        : spec.paramsB >= 55 ? "llama_70b" : spec.paramsB >= 24 ? "qwen_32b" : spec.paramsB >= 11 ? "qwen_14b" : "qwen_7b";
+      const vramQs = new URLSearchParams({ model: presetModel, q: wMeta.id, ctx: String(Math.max(4, Math.min(128, ctxK))), kv: kvMeta.id, from: "hf_space" });
+      const tcoQs = new URLSearchParams({ mc, from: "hf_space" });
+      document.getElementById("link-vram").href = `https://nodebudget.dev/tools/local-llm-vram-mini-pc-checker/?${vramQs}`;
+      document.getElementById("link-tco").href = `https://nodebudget.dev/tools/llm-api-vs-local-vs-gpu/?${tcoQs}`;
+
+      document.querySelectorAll(".chip").forEach((c) => {
+        c.setAttribute("aria-pressed", String(c.dataset.repo.toLowerCase() === spec.repoId.toLowerCase()));
+      });
+    }
+
+    // Initialize preset chips
+    const chipBox = document.getElementById("preset-chips");
+    Object.keys(PRESETS).forEach((id) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.dataset.repo = id;
+      btn.textContent = id.split("/")[1];
+      btn.addEventListener("click", () => {
+        document.getElementById("repo-id").value = id;
+        loadRepo(id);
+      });
+      chipBox.appendChild(btn);
+    });
+
+    document.getElementById("btn-fetch").addEventListener("click", () => loadRepo(document.getElementById("repo-id").value));
+    document.getElementById("repo-id").addEventListener("keydown", (e) => { if (e.key === "Enter") loadRepo(e.target.value); });
+    ["weight-quant", "kv-quant", "context-k"].forEach((id) => document.getElementById(id).addEventListener("input", render));
+
+    document.getElementById("btn-custom").addEventListener("click", () => {
+      const total = Math.max(0.5, Number(document.getElementById("c-params").value) || 32);
+      const active = Math.max(0.5, Math.min(total, Number(document.getElementById("c-active").value) || total));
+      const layers = Math.max(1, Number(document.getElementById("c-layers").value) || 64);
+      const qHeads = Math.max(1, Number(document.getElementById("c-q").value) || 40);
+      const kvHeads = Math.max(1, Math.min(qHeads, Number(document.getElementById("c-kv").value) || 8));
+      const hidden = Math.max(64, Number(document.getElementById("c-hidden").value) || 5120);
+      currentSpec = {
+        repoId: "custom/checkpoint", modelType: active < total * 0.9 ? "custom_moe" : "custom_dense",
+        layers, kvHeads, qHeads, hidden, headDim: Math.max(1, Math.floor(hidden / qHeads)),
+        paramsB: +total.toFixed(2), activeB: +active.toFixed(2), isMoE: active < total * 0.9,
+        numExperts: active < total * 0.9 ? 16 : 1, activeExperts: active < total * 0.9 ? 2 : 1,
+        maxCtx: 131072, kvLora: null, qkRope: 0, source: "custom_manual", fallbackReason: null,
+      };
+      render();
+    });
+
+    document.getElementById("btn-copy").addEventListener("click", async () => {
+      const txt = document.getElementById("ollama-code").textContent;
+      try {
+        await navigator.clipboard.writeText(txt);
+        const btn = document.getElementById("btn-copy");
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = "Copy Flags"; }, 1400);
+      } catch {}
+    });
+
+    loadRepo(document.getElementById("repo-id").value);
+  </script>
+</body>
+</html>
