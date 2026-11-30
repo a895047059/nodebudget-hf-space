@@ -1,13 +1,13 @@
 ---
 title: NodeBudget Live LLM VRAM & Hardware Fit Checker
 emoji: 🧮
-colorFrom: teal
+colorFrom: green
 colorTo: blue
 sdk: static
 app_file: index.html
 pinned: false
 license: mit
-short_description: Live Hugging Face config.json GQA KV-cache & 7-node hardware VRAM checker.
+short_description: Live HF config.json GQA KV-cache & 7-node VRAM checker.
 tags:
   - vram
   - local-llm
